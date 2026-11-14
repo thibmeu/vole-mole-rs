@@ -422,6 +422,8 @@ mod tests {
     use super::gf128::embed8;
     use super::params::Em128s;
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// Knowledge of w with w[0] * w[1] = inst[0] in GF(2^8) and all bits being bits.
     struct Toy<P, const W: usize, const REUSE: bool>(u8, PhantomData<P>);

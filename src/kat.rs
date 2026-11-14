@@ -68,6 +68,14 @@ pub fn check_or_regenerate(name: &str, generated: &Value, locate: ProofLocator) 
         return;
     }
     let regenerate = "run with VOLE_MOLE_REGENERATE_KATS=1 to regenerate";
+    #[cfg(target_arch = "wasm32")]
+    let file = match name {
+        "act_kat.json" => include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/act_kat.json")),
+        "ihat_kat.json" => include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/ihat_kat.json")),
+        "voleith_kat.json" => include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/voleith_kat.json")),
+        _ => panic!("{name}: unknown KAT file"),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}; {regenerate}"));
     let want: Value = serde_json::from_str(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
     if let Some(diff) = first_difference(generated, &want, "", None, locate) {

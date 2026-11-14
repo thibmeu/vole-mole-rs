@@ -329,6 +329,8 @@ pub fn reconstruct<P: ParamSet>(p: &Layout, iv: Block, proof: &[u8]) -> Option<(
 mod tests {
     use super::*;
     use crate::voleith::params::{Em128f, Em128s};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn find_openable_delta<P: ParamSet>(p: &Layout, pv: &ProverVole, proof: &mut [u8]) {
         let mut delta = [0u8; 16];

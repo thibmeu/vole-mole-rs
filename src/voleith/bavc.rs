@@ -261,6 +261,8 @@ pub fn verify<P: ParamSet>(iv: Block, opening: &[u8], delta: &[u8; 16]) -> Optio
 mod tests {
     use super::*;
     use crate::voleith::params::{Em128f, Em128s};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// faest-arch-opt's `vole_permute_key_index_inv`, with `MAX_K = DELTA_BITS / TAU + 1`.
     fn inv<P: ParamSet>(i: usize) -> usize {

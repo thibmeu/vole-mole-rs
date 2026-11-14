@@ -233,6 +233,8 @@ impl<const RATE: usize> ShakeX4<RATE> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn reference(rate: usize, data: &[u8], n: usize) -> Vec<u8> {
         let mut st = [0u64; 25];
