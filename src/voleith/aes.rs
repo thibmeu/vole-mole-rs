@@ -542,6 +542,8 @@ mod tests {
     use super::*;
     use ::aes::Aes128Enc;
     use ::aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn reference(key: Block, b: Block) -> Block {
         let c = Aes128Enc::new(&Array(key.to_bytes()));

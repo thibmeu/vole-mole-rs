@@ -562,6 +562,8 @@ pub fn zeroed(n: usize) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn clmul_ref(a: u64, b: u64) -> u128 {
         let mut out = 0u128;

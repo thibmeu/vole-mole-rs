@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use super::issue::issue_request_with_seed;
 use super::*;
 use crate::kat::*;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const MSG: &[u8] = b"a message";
 const SEED: Seed = [0x80; SEED_BYTES];

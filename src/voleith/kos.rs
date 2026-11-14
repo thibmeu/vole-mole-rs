@@ -135,6 +135,8 @@ pub fn receiver(chal: &[u8], delta: Block, q: &[Block], q_mask: &[Block], proof:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn hash_bits_matches_horner() {

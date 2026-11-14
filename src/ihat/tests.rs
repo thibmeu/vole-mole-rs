@@ -22,6 +22,8 @@ use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
 use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 struct KatRedemption {
     seed: Seed,

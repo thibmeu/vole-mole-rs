@@ -63,3 +63,41 @@ jobs:
         run: cargo test
       - name: Clippy
         run: cargo clippy --all-targets
+
+  # The Rust tests on wasm32, with and without simd128, in headless Chrome. The runner image
+  # ships Chrome and chromedriver.
+  rust-wasm:
+    name: rust-wasm${{ matrix.simd128 && ' (simd128)' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        simd128: [false, true]
+    runs-on: ubuntu-latest
+    env:
+      WASM_BINDGEN_USE_BROWSER: 1
+      WASM_BINDGEN_TEST_TIMEOUT: 120
+      RUSTFLAGS: ${{ matrix.simd128 && '-C target-feature=+simd128' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-wasm-${{ matrix.simd128 }}
+
+      # The runner's version must match the wasm-bindgen in Cargo.lock. The release binary saves
+      # building it from source.
+      - name: Install wasm-bindgen
+        run: |
+          v=$(cargo pkgid wasm-bindgen | cut -d@ -f2)
+          f=wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f"
+          curl -fsSLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/$f.sha256sum"
+          echo "$(cut -d" " -f1 "$f.sha256sum")  $f" | sha256sum -c
+          tar -xzf "$f" -C ~/.cargo/bin --strip-components=1 --wildcards "*/wasm-bindgen*"
+          echo "CHROMEDRIVER=$CHROMEWEBDRIVER/chromedriver" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --release --locked --target wasm32-unknown-unknown
