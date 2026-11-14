@@ -589,6 +589,16 @@ impl Qs for EvalQs {
     fn val_scale<const D: usize>(&self, c: Block, a: &Block) -> Block {
         mul(c, *a)
     }
+    type Acc<const D: usize> = Wide;
+    fn acc_zero<const D: usize>(&self) -> Wide {
+        Wide::zero()
+    }
+    fn acc_add_scaled<const D: usize>(&self, acc: &mut Wide, c: Block, a: &Block) {
+        acc.add_mul(c, *a);
+    }
+    fn acc_finish<const D: usize>(&self, acc: &Wide) -> Block {
+        acc.reduce()
+    }
     fn combine8<const D: usize>(&self, bits: &[Block; 8]) -> Block {
         let mut acc = Wide::from(bits[0]);
         for j in 1..8 {
