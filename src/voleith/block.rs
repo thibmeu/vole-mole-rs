@@ -15,8 +15,10 @@
 //! 128-bit blocks with carry-less multiplication.
 //!
 //! The backend is chosen at compile time: NEON + PMULL on aarch64 (`aes` target feature), SSE2 +
-//! PCLMULQDQ on x86-64, and a portable fallback otherwise. Bit i of a block (little-endian bytes,
-//! least significant bit first) is the coefficient of x^i when a block is viewed as a polynomial.
+//! PCLMULQDQ on x86-64, `simd128` on WebAssembly (which has no carry-less multiplication, so
+//! that part is shared with the fallback), and a portable fallback otherwise. Bit i of a block
+//! (little-endian bytes, least significant bit first) is the coefficient of x^i when a block is
+//! viewed as a polynomial.
 
 use core::ops::{BitAnd, BitAndAssign, BitXor, BitXorAssign};
 
@@ -168,9 +170,121 @@ pub(crate) mod imp {
     }
 }
 
+/// Portable carry-less multiplication, for targets without an instruction for it.
 #[cfg(not(any(
     all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"),
     all(target_arch = "x86_64", target_feature = "sse2", target_feature = "pclmulqdq")
+)))]
+mod soft_clmul {
+    /// The low 64 bits of the carry-less product of x and y, with integer multiplications of
+    /// x and y with holes (BearSSL's `bmul64`): each multiplication keeps every fourth bit, so
+    /// that the carries of the at most 16 terms of a bit of the low half land in the holes.
+    /// Constant time where integer multiplication is.
+    #[inline(always)]
+    fn bmul64(x: u64, y: u64) -> u64 {
+        const M0: u64 = 0x1111_1111_1111_1111;
+        const M1: u64 = M0 << 1;
+        const M2: u64 = M0 << 2;
+        const M3: u64 = M0 << 3;
+        let (x0, x1, x2, x3) = (x & M0, x & M1, x & M2, x & M3);
+        let (y0, y1, y2, y3) = (y & M0, y & M1, y & M2, y & M3);
+        let m = u64::wrapping_mul;
+        let z0 = m(x0, y0) ^ m(x1, y3) ^ m(x2, y2) ^ m(x3, y1);
+        let z1 = m(x0, y1) ^ m(x1, y0) ^ m(x2, y3) ^ m(x3, y2);
+        let z2 = m(x0, y2) ^ m(x1, y1) ^ m(x2, y0) ^ m(x3, y3);
+        let z3 = m(x0, y3) ^ m(x1, y2) ^ m(x2, y1) ^ m(x3, y0);
+        (z0 & M0) | (z1 & M1) | (z2 & M2) | (z3 & M3)
+    }
+    /// Constant-time 64x64 -> 128 carry-less multiplication. The high half is the low half of
+    /// the product of the bit-reversed operands, reversed.
+    #[inline(always)]
+    pub fn clmul64(a: u64, b: u64) -> [u64; 2] {
+        let lo = bmul64(a, b);
+        let hi = bmul64(a.reverse_bits(), b.reverse_bits()).reverse_bits() >> 1;
+        [lo, hi]
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) mod imp {
+    use super::soft_clmul::clmul64;
+    use core::arch::wasm32::*;
+
+    pub type Inner = v128;
+
+    #[inline(always)]
+    pub fn from_u64(lo: u64, hi: u64) -> Inner {
+        u64x2(lo, hi)
+    }
+    #[inline(always)]
+    pub fn lo(x: Inner) -> u64 {
+        u64x2_extract_lane::<0>(x)
+    }
+    #[inline(always)]
+    pub fn hi(x: Inner) -> u64 {
+        u64x2_extract_lane::<1>(x)
+    }
+    #[inline(always)]
+    pub fn load(p: &[u8; 16]) -> Inner {
+        // SAFETY: `p` is 16 readable bytes; `v128_load` has no alignment requirement.
+        unsafe { v128_load(p.as_ptr().cast()) }
+    }
+    #[inline(always)]
+    pub fn store(x: Inner, p: &mut [u8; 16]) {
+        // SAFETY: `p` is 16 writable bytes; `v128_store` has no alignment requirement.
+        unsafe { v128_store(p.as_mut_ptr().cast(), x) }
+    }
+    #[inline(always)]
+    pub fn xor(a: Inner, b: Inner) -> Inner {
+        v128_xor(a, b)
+    }
+    #[inline(always)]
+    pub fn and(a: Inner, b: Inner) -> Inner {
+        v128_and(a, b)
+    }
+    #[inline(always)]
+    pub fn splat_u64(x: u64) -> Inner {
+        u64x2_splat(x)
+    }
+    #[inline(always)]
+    pub fn add32(a: Inner, b: Inner) -> Inner {
+        u32x4_add(a, b)
+    }
+    #[inline(always)]
+    fn clmul(a: u64, b: u64) -> Inner {
+        let [lo, hi] = clmul64(a, b);
+        u64x2(lo, hi)
+    }
+    #[inline(always)]
+    pub fn clmul_ll(a: Inner, b: Inner) -> Inner {
+        clmul(lo(a), lo(b))
+    }
+    #[inline(always)]
+    pub fn clmul_hh(a: Inner, b: Inner) -> Inner {
+        clmul(hi(a), hi(b))
+    }
+    #[inline(always)]
+    pub fn clmul_lh(a: Inner, b: Inner) -> Inner {
+        clmul(lo(a), hi(b))
+    }
+    #[inline(always)]
+    pub fn clmul_hl(a: Inner, b: Inner) -> Inner {
+        clmul(hi(a), lo(b))
+    }
+    #[inline(always)]
+    pub fn shl64(x: Inner) -> Inner {
+        u64x2(0, lo(x))
+    }
+    #[inline(always)]
+    pub fn shr64(x: Inner) -> Inner {
+        u64x2(hi(x), 0)
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon", target_feature = "aes"),
+    all(target_arch = "x86_64", target_feature = "sse2", target_feature = "pclmulqdq"),
+    all(target_arch = "wasm32", target_feature = "simd128")
 )))]
 pub(crate) mod imp {
     pub type Inner = [u64; 2];
@@ -217,33 +331,7 @@ pub(crate) mod imp {
         };
         [f(a[0], b[0]), f(a[1], b[1])]
     }
-    /// The low 64 bits of the carry-less product of x and y, with integer multiplications of
-    /// x and y with holes (BearSSL's `bmul64`): each multiplication keeps every fourth bit, so
-    /// that the carries of the at most 16 terms of a bit of the low half land in the holes.
-    /// Constant time where integer multiplication is.
-    #[inline(always)]
-    fn bmul64(x: u64, y: u64) -> u64 {
-        const M0: u64 = 0x1111_1111_1111_1111;
-        const M1: u64 = M0 << 1;
-        const M2: u64 = M0 << 2;
-        const M3: u64 = M0 << 3;
-        let (x0, x1, x2, x3) = (x & M0, x & M1, x & M2, x & M3);
-        let (y0, y1, y2, y3) = (y & M0, y & M1, y & M2, y & M3);
-        let m = u64::wrapping_mul;
-        let z0 = m(x0, y0) ^ m(x1, y3) ^ m(x2, y2) ^ m(x3, y1);
-        let z1 = m(x0, y1) ^ m(x1, y0) ^ m(x2, y3) ^ m(x3, y2);
-        let z2 = m(x0, y2) ^ m(x1, y1) ^ m(x2, y0) ^ m(x3, y3);
-        let z3 = m(x0, y3) ^ m(x1, y2) ^ m(x2, y1) ^ m(x3, y0);
-        (z0 & M0) | (z1 & M1) | (z2 & M2) | (z3 & M3)
-    }
-    /// Constant-time 64x64 -> 128 carry-less multiplication. The high half is the low half of
-    /// the product of the bit-reversed operands, reversed.
-    #[inline(always)]
-    fn clmul64(a: u64, b: u64) -> Inner {
-        let lo = bmul64(a, b);
-        let hi = bmul64(a.reverse_bits(), b.reverse_bits()).reverse_bits() >> 1;
-        [lo, hi]
-    }
+    use super::soft_clmul::clmul64;
     #[inline(always)]
     pub fn clmul_ll(a: Inner, b: Inner) -> Inner {
         clmul64(a[0], b[0])
