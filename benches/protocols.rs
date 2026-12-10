@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Benchmarks mirroring tests/ihat/bench_ihat.cpp and tests/act/bench_act.cpp.
-
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use std::hint::black_box;
 use std::time::Duration;
-use vole_mole::{act, ihat};
+use vole_mole::{act, at, ihat};
 
 fn filled<const N: usize>(start: u8) -> [u8; N] {
     core::array::from_fn(|i| start.wrapping_add(i as u8))
@@ -123,5 +121,30 @@ fn bench_act(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench_ihat, bench_act);
+fn bench_at(c: &mut Criterion) {
+    let sk = at::SecretKey::new(&filled(0x60));
+    let pk = sk.public_key();
+
+    let mut rng = UnwrapErr(SysRng);
+    let mut g = c.benchmark_group("at");
+    g.sample_size(30).measurement_time(Duration::from_secs(3));
+
+    g.bench_function("IssueRequest", |b| b.iter(|| black_box(at::issue_request(pk, &mut rng))));
+    let (pending, req) = at::issue_request(pk, &mut rng);
+    g.bench_function("IssueResponse", |b| b.iter(|| black_box(at::issue_response(&sk, &req).unwrap())));
+    let resp = at::issue_response(&sk, &req).unwrap();
+    let pending_bytes = pending.to_bytes();
+    g.bench_function("FinalizeIssue", |b| {
+        b.iter_batched(
+            || at::PendingToken::from_bytes(&pending_bytes).unwrap(),
+            |p| black_box(p.finalize_issue(pk, &resp).unwrap()),
+            BatchSize::SmallInput,
+        )
+    });
+    let rreq = pending.finalize_issue(pk, &resp).unwrap().redeem_request();
+    g.bench_function("FinalizeRedeem", |b| b.iter(|| black_box(at::finalize_redeem(pk, &rreq).unwrap())));
+    g.finish();
+}
+
+criterion_group!(benches, bench_ihat, bench_act, bench_at);
 criterion_main!(benches);

@@ -405,7 +405,7 @@ mod tests {
         }
         let macs = vec![Block::ZERO; 8 * witness.len()];
         let chal = [0u8; 56];
-        let mut q = Prover::new(&witness, &macs, &chal);
+        let mut q = Prover::new(&witness, &macs, &chal, crate::voleith::params::MAX_QS_DEGREE);
         let st = qs_input(&q, &input, &map);
         // Constraints are checked by debug assertions.
         let out = qs_keccak(&mut q, &st, 50, STATE_BITS);

@@ -54,9 +54,7 @@ use core::marker::PhantomData;
 
 use block::Block;
 use hash::{Shake128, Shake128X4};
-use params::{
-    COMMIT_CHECK_BYTES, Layout, QS_CHALLENGE_BYTES, QS_PROOF_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES,
-};
+use params::{COMMIT_CHECK_BYTES, Layout, QS_CHALLENGE_BYTES, VOLE_CHECK_CHALLENGE_BYTES, VOLE_CHECK_PROOF_BYTES};
 pub use params::{Em128f, ParamSet};
 use qs::Qs;
 
@@ -75,6 +73,9 @@ pub trait Relation {
     /// The VOLEitH parameter set.
     type Params: ParamSet;
     const DST: Dst;
+    /// The maximum degree of the constraints, between 2 and [`params::MAX_QS_DEGREE`]. It
+    /// determines the number of VOLE masks and the length of the QuickSilver proof.
+    const QS_DEGREE: usize;
 
     /// Whether to reuse the first 128 witness bits as the CRT VOLE gate label rows instead of
     /// allocating 128 separate corrected rows after the witness.
@@ -104,7 +105,7 @@ pub trait Relation {
 
 /// The proof layout of the relation for a witness length.
 pub const fn layout<R: Relation + ?Sized>(witness_bytes: usize) -> Layout {
-    Layout::new::<R::Params>(witness_bytes, R::REUSE_CRT_WITNESS)
+    Layout::new::<R::Params>(witness_bytes, R::REUSE_CRT_WITNESS, R::QS_DEGREE)
 }
 
 /// The length of a proof of the relation for a witness length.
@@ -120,8 +121,6 @@ pub enum Binding<'a, R> {
     /// Bind the instance in the commit-and-prove step. The instance may not be known yet, so VOLE
     /// generation is given the length of the whole witness instead, which must match the
     /// instance's [`Relation::witness_bytes`].
-    // Not yet used outside of tests (PoMFRIT needs it).
-    #[cfg_attr(not(test), allow(dead_code))]
     Delayed { witness_bytes: usize },
 }
 
@@ -205,6 +204,7 @@ pub struct PendingProof<R> {
     layout: Layout,
     proof: Vec<u8>,
     pv: vole::ProverVole,
+    chal1: [u8; VOLE_CHECK_CHALLENGE_BYTES],
     /// The chal2 hash, up to the VOLE check.
     h2: Shake128,
     delayed_instance: bool,
@@ -278,7 +278,20 @@ pub fn vole_gen<R: Relation>(
 
     let mut witness = Vec::with_capacity(p.witness_bytes);
     witness.extend_from_slice(witness_prefix);
-    PendingProof { layout: p, proof, pv, h2, delayed_instance: inst.is_none(), witness, _relation: PhantomData }
+    PendingProof { layout: p, proof, pv, chal1, h2, delayed_instance: inst.is_none(), witness, _relation: PhantomData }
+}
+
+impl<R> PendingProof<R> {
+    /// The VOLE check challenge.
+    pub(crate) fn chal1(&self) -> &[u8; VOLE_CHECK_CHALLENGE_BYTES] {
+        &self.chal1
+    }
+
+    /// The proof, of which only the fields written by VOLE generation are set: the VOLE
+    /// commitment, the VOLE check proof, `iv_pre`, and the correction of the witness prefix.
+    pub(crate) fn partial_proof(&self) -> &[u8] {
+        &self.proof
+    }
 }
 
 /// The commit-and-prove step of proof generation. Returns the proof. `witness_suffix` is the rest
@@ -304,7 +317,7 @@ pub fn prove_commit<R: Relation>(
     }
     let chal2 = finish_chal2(h2, inst, delayed_instance, chal2_binder, corr);
 
-    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2);
+    let mut qs = qs::Prover::new(&witness, &pv.v[..p.witness_rows], &chal2, R::QS_DEGREE);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.prove(&pv.u_mask, &pv.v_mask, &mut proof[p.off_qs_proof..p.off_open]);
 
@@ -381,6 +394,13 @@ pub fn vole_reconstruct<'a, R: Relation>(
     Some(PendingVerification { layout: p, proof, vv, chal1, delayed_instance: inst.is_none(), _relation: PhantomData })
 }
 
+impl<R> PendingVerification<'_, R> {
+    /// The VOLE check challenge.
+    pub(crate) fn chal1(&self) -> &[u8; VOLE_CHECK_CHALLENGE_BYTES] {
+        &self.chal1
+    }
+}
+
 /// Finish verifying the proof for the instance, the counterpart of [`prove_commit`].
 pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>, chal2_binder: &[u8]) -> bool {
     let PendingVerification { layout: p, proof, mut vv, chal1, delayed_instance, .. } = pending;
@@ -405,8 +425,8 @@ pub fn verify_commit<R: Relation>(inst: &R, pending: PendingVerification<'_, R>,
         *q ^= vv.delta & Block::mask(((corr[i / 8] >> (i % 8)) & 1) as u64);
     }
 
-    let qs_proof = &proof[p.off_qs_proof..p.off_qs_proof + QS_PROOF_BYTES];
-    let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2);
+    let qs_proof = &proof[p.off_qs_proof..p.off_open];
+    let mut qs = qs::Verifier::new(&vv.q[..p.witness_rows], vv.delta, &chal2, R::QS_DEGREE);
     inst.constraints(&mut qs, &chal2);
     let qs_check = qs.verify(&vv.q_mask, qs_proof);
 
@@ -428,6 +448,7 @@ mod tests {
     impl<P: ParamSet, const W: usize, const REUSE: bool> Relation for Toy<P, W, REUSE> {
         type Params = P;
         const DST: Dst = *b"toy\0\0\0\0";
+        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
             W
@@ -459,6 +480,7 @@ mod tests {
     impl<P: ParamSet> Relation for Toy1<P> {
         type Params = P;
         const DST: Dst = *b"toy1\0\0\0";
+        const QS_DEGREE: usize = 2;
         fn witness_bytes(&self) -> usize {
             1
         }
@@ -579,11 +601,11 @@ mod tests {
     fn proof_sizes() {
         // From upstream's docs/perf.md: an ACT spend proof is 17319 bytes with FAEST-EM-128f and
         // 12013 bytes with FAEST-EM-128s (with REUSE_CRT_WITNESS = true).
-        assert_eq!(Layout::new::<Em128f>(847, true).proof_bytes, 17319);
-        assert_eq!(Layout::new::<Em128s>(847, true).proof_bytes, 12013);
+        assert_eq!(Layout::new::<Em128f>(847, true, params::MAX_QS_DEGREE).proof_bytes, 17319);
+        assert_eq!(Layout::new::<Em128s>(847, true, params::MAX_QS_DEGREE).proof_bytes, 12013);
         // Separate label rows add (TAU - 1) * 16 bytes: 256 for Em128f, 160 for Em128s.
-        assert_eq!(Layout::new::<Em128f>(847, false).proof_bytes, 17319 + 256);
-        assert_eq!(Layout::new::<Em128s>(847, false).proof_bytes, 12013 + 160);
+        assert_eq!(Layout::new::<Em128f>(847, false, params::MAX_QS_DEGREE).proof_bytes, 17319 + 256);
+        assert_eq!(Layout::new::<Em128s>(847, false, params::MAX_QS_DEGREE).proof_bytes, 12013 + 160);
         assert_eq!(proof_bytes::<Toy<Em128f, 32, false>>(32) - proof_bytes::<Toy<Em128f, 32, true>>(32), 256);
         assert_eq!(proof_bytes::<Toy<Em128s, 32, false>>(32) - proof_bytes::<Toy<Em128s, 32, true>>(32), 160);
     }
@@ -597,6 +619,7 @@ mod tests {
     impl<P: ParamSet, const PREFIX: usize, const REUSE: bool> Relation for KatToy<P, PREFIX, REUSE> {
         type Params = P;
         const DST: Dst = *b"voletoy";
+        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         const REUSE_CRT_WITNESS: bool = REUSE;
         fn witness_bytes(&self) -> usize {
             KAT_WITNESS_BYTES
@@ -746,8 +769,12 @@ mod tests {
             let witness_bytes = KAT_WITNESS_BYTES;
             let reuse_crt_witness = case.get("reuse_crt_witness")?.as_bool()?;
             match (key, case.get("params")?.as_str()?) {
-                ("proof", "Em128f") => Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness))),
-                ("proof", "Em128s") => Some((0, Layout::new::<Em128s>(witness_bytes, reuse_crt_witness))),
+                ("proof", "Em128f") => {
+                    Some((0, Layout::new::<Em128f>(witness_bytes, reuse_crt_witness, params::MAX_QS_DEGREE)))
+                }
+                ("proof", "Em128s") => {
+                    Some((0, Layout::new::<Em128s>(witness_bytes, reuse_crt_witness, params::MAX_QS_DEGREE)))
+                }
                 _ => None,
             }
         });
@@ -830,6 +857,7 @@ mod tests {
     impl Relation for VarLen {
         type Params = Em128f;
         const DST: Dst = *b"varlen\0";
+        const QS_DEGREE: usize = params::MAX_QS_DEGREE;
         fn witness_bytes(&self) -> usize {
             self.0
         }

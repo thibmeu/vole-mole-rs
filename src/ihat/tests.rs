@@ -22,7 +22,6 @@ use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
 use crate::voleith::gf128::{EMBED_BASIS, Wide, mul};
-use crate::voleith::params::QS_DEGREE;
 
 struct KatRedemption {
     seed: Seed,
@@ -166,7 +165,6 @@ fn generate_kat() -> Value {
             redemption witness and proof lengths depend on the number of Anchors.",
         "version": VERSION,
         "voleith_params": params_name::<VoleithParams>(),
-        "qs_degree": QS_DEGREE,
         "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
         "issue_proof_bytes": ISSUE_PROOF_BYTES,
@@ -597,7 +595,7 @@ impl Qs for EvalQs {
         acc.reduce()
     }
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
-        assert!(D <= QS_DEGREE);
+        assert!(D <= crate::voleith::params::MAX_QS_DEGREE);
         if !x.is_zero() {
             self.unsatisfied += 1;
         }

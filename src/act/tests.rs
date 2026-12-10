@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::circuit::keccak800::{NUM_COMMITTED_STATES, SEGMENT_START};
 use crate::kat::*;
-use crate::voleith::params::QS_DEGREE;
 
 fn spend_witness(tok: &Token, p: &PendingSpend, d: Credits, ctx_iss: &Context) -> Vec<u8> {
     let st = spend::SpendState {
@@ -144,7 +143,6 @@ fn generate_kat() -> Value {
             after the first spends the change token of the previous one.",
         "version": VERSION,
         "voleith_params": params_name::<VoleithParams>(),
-        "qs_degree": QS_DEGREE,
         "committed_states": &SEGMENT_START[1..=NUM_COMMITTED_STATES],
         "issue_witness_bytes": issue::ISSUE_WITNESS_BYTES,
         "issue_proof_bytes": ISSUE_PROOF_BYTES,

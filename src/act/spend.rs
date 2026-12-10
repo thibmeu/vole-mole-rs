@@ -92,6 +92,7 @@ pub(super) struct SpendRelation<'a> {
 impl Relation for SpendRelation<'_> {
     type Params = VoleithParams;
     const DST: Dst = SPEND_PROOF_DST;
+    const QS_DEGREE: usize = 9;
     // The witness starts with the 16-byte uniform commitment opening `r` that is never revealed
     // and is thus safe to reuse for this purpose.
     const REUSE_CRT_WITNESS: bool = true;

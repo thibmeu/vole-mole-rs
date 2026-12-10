@@ -19,9 +19,7 @@ use subtle::{Choice, ConditionallySelectable};
 use crate::voleith::block::Block;
 use crate::voleith::gf128::{HashKey, Hasher, Wide, mul};
 use crate::voleith::hash::Shake128;
-use crate::voleith::params::{N_MASK, QS_DEGREE, VOLE_CHECK_PROOF_BYTES};
-
-const N_EXTRA: usize = QS_DEGREE - 1;
+use crate::voleith::params::{VOLE_CHECK_MASKS, VOLE_CHECK_PROOF_BYTES};
 
 struct Challenge {
     matrix: [Block; 4],
@@ -41,33 +39,32 @@ impl Challenge {
         Challenge { matrix, keys }
     }
 
-    fn combine(&self, s: [Block; 5], mask: &[Block]) -> [Block; 4] {
+    fn combine(&self, s: [Block; 5], vole_hash_mask: &[Block]) -> [Block; 4] {
         core::array::from_fn(|i| {
-            let mut acc = Wide::from(mask[i] ^ s[i + 1]);
+            let mut acc = Wide::from(vole_hash_mask[i] ^ s[i + 1]);
             acc.add_mul(s[0], self.matrix[i]);
             acc.reduce()
         })
     }
 }
 
-/// Hash rows (a multiple of 8) followed by the first N_EXTRA masks.
-fn hash_rows(ch: &Challenge, rows: &[Block], mask: &[Block]) -> [Block; 5] {
+/// Hash rows (a multiple of 8) followed by the `n_hash_extra` masks.
+fn hash_rows(ch: &Challenge, rows: &[Block], hash_extra: &[Block]) -> [Block; 5] {
     let mut hs: [Hasher; 5] = Default::default();
     for (h, k) in hs.iter_mut().zip(&ch.keys) {
-        for &r in rows.iter().chain(&mask[..N_EXTRA]) {
+        for &r in rows.iter().chain(hash_extra) {
             h.update(k, r);
         }
     }
     core::array::from_fn(|i| hs[i].finalize(&ch.keys[i]))
 }
 
-/// Hash the bits of `u` (LSB first) followed by the first N_EXTRA masks.
-fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
+/// Hash the bits of `u` (LSB first) followed by the `n_hash_extra` masks (between 1 and 8 of them).
+fn hash_bits(ch: &Challenge, u: &[u8], hash_extra: &[Block]) -> [Block; 5] {
     // The challenge is public, but `u` is secret. Don't index a table with its bytes:
     // the proof publishes `u ^ witness`, so leaking `u` can expose witness bits.
-    // `N_EXTRA` (`QS_DEGREE - 1`) is the number of extra mask rows appended to the KOS hash;
-    // the unrolled `mask[0..7]` / `mask[7]` accumulation and `k8` step below assume `N_EXTRA == 8`.
-    const { assert!(N_EXTRA == 8) };
+    let n = hash_extra.len();
+    assert!((1..=8).contains(&n));
     core::array::from_fn(|i| {
         let k = &ch.keys[i];
         let k8 = k.pow(8);
@@ -79,11 +76,11 @@ fn hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) -> [Block; 5] {
             }
             s = mul(s, k8) ^ byte_sum;
         }
-        let mut acc = Wide::mul(s, k8);
-        for j in 0..7 {
-            acc.add_mul(mask[j], k.pow(7 - j));
+        let mut acc = Wide::mul(s, k.pow(n));
+        for (j, &m) in hash_extra[..n - 1].iter().enumerate() {
+            acc.add_mul(m, k.pow(n - 1 - j));
         }
-        acc.add(mask[7]);
+        acc.add(hash_extra[n - 1]);
         acc.reduce()
     })
 }
@@ -94,30 +91,41 @@ fn absorb(h: &[Block; 4], hasher: &mut Shake128) {
     }
 }
 
+/// Split the CRT VOLE masks as in faest-arch-opt's `kos_vole_check_both`: the first
+/// `n_hash_extra` masks (those for QuickSilver) are hashed after the rows, and the rest
+/// (`vole_hash_mask`) mask the VOLE check.
+fn split_masks(mask: &[Block]) -> (&[Block], &[Block]) {
+    mask.split_at(mask.len() - VOLE_CHECK_MASKS)
+}
+
 /// `u` is the corrected part of the first VOLE's u (`corr_rows` bits), `v` the `corr_rows` tags.
+/// `u_mask` and `v_mask` are the CRT VOLE masks.
 pub fn sender(
     chal: &[u8],
     u: &[u8],
     v: &[Block],
-    u_mask: &[Block; N_MASK],
-    v_mask: &[Block; N_MASK],
+    u_mask: &[Block],
+    v_mask: &[Block],
     proof: &mut [u8],
     hasher: &mut Shake128,
 ) {
     let ch = Challenge::load(chal);
-    let hu = ch.combine(hash_bits(&ch, u, u_mask), &u_mask[N_EXTRA..]);
+    let (u_hash_extra, u_vole_hash_mask) = split_masks(u_mask);
+    let hu = ch.combine(hash_bits(&ch, u, u_hash_extra), u_vole_hash_mask);
     for (i, x) in hu.iter().enumerate() {
         x.store(&mut proof[16 * i..]);
     }
     hasher.update(&proof[..VOLE_CHECK_PROOF_BYTES]);
-    let hv = ch.combine(hash_rows(&ch, v, v_mask), &v_mask[N_EXTRA..]);
+    let (v_hash_extra, v_vole_hash_mask) = split_masks(v_mask);
+    let hv = ch.combine(hash_rows(&ch, v, v_hash_extra), v_vole_hash_mask);
     absorb(&hv, hasher);
 }
 
-pub fn receiver(chal: &[u8], delta: Block, q: &[Block], q_mask: &[Block; N_MASK], proof: &[u8], hasher: &mut Shake128) {
+pub fn receiver(chal: &[u8], delta: Block, q: &[Block], q_mask: &[Block], proof: &[u8], hasher: &mut Shake128) {
     let ch = Challenge::load(chal);
     hasher.update(&proof[..VOLE_CHECK_PROOF_BYTES]);
-    let mut hq = ch.combine(hash_rows(&ch, q, q_mask), &q_mask[N_EXTRA..]);
+    let (q_hash_extra, q_vole_hash_mask) = split_masks(q_mask);
+    let mut hq = ch.combine(hash_rows(&ch, q, q_hash_extra), q_vole_hash_mask);
     for (i, x) in hq.iter_mut().enumerate() {
         *x ^= mul(delta, Block::load(&proof[16 * i..]));
     }
@@ -136,13 +144,19 @@ mod tests {
         }
         let ch = Challenge::load(&chal);
         let u: Vec<u8> = (0..19u8).map(|i| i.wrapping_mul(73) ^ 0xa5).collect();
-        let mask: [Block; N_MASK] = core::array::from_fn(|i| Block::from_u64(i as u64 * 0x9e37_79b9, !i as u64));
+        for n_hash_extra in 1..=8 {
+            let mask: Vec<Block> =
+                (0..n_hash_extra).map(|i| Block::from_u64(i as u64 * 0x9e37_79b9, !i as u64)).collect();
+            check_hash_bits(&ch, &u, &mask);
+        }
+    }
 
-        let got = hash_bits(&ch, &u, &mask);
+    fn check_hash_bits(ch: &Challenge, u: &[u8], mask: &[Block]) {
+        let got = hash_bits(ch, u, mask);
         for (i, k) in ch.keys.iter().enumerate() {
             let k1 = k.pow(1);
             let mut want = Block::ZERO;
-            for &b in &u {
+            for &b in u {
                 for j in 0..8 {
                     want = mul(want, k1);
                     if (b >> j) & 1 == 1 {
@@ -150,7 +164,7 @@ mod tests {
                     }
                 }
             }
-            for &m in &mask[..N_EXTRA] {
+            for &m in mask {
                 want = mul(want, k1) ^ m;
             }
             assert_eq!(got[i], want, "key {i}");

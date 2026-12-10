@@ -20,17 +20,15 @@ use crate::voleith::bavc::HASH_LEN;
 use crate::voleith::crt::Crt;
 use crate::voleith::crt_tables::{em128f, em128s};
 
-/// Number of masks: QS_DEGREE - 1 for QuickSilver plus 4 for the VOLE check.
-pub const N_MASK: usize = 12;
-/// QuickSilver degree.
-pub const QS_DEGREE: usize = 9;
+/// Maximum QuickSilver degree of a relation.
+pub const MAX_QS_DEGREE: usize = 9;
+/// Number of masks for the VOLE check.
+pub const VOLE_CHECK_MASKS: usize = 4;
 /// Number of CRT multiplication gates (the same for every parameter set).
 pub const N_MULT: usize = 312;
 pub const N_MULT_BYTES: usize = N_MULT.div_ceil(8);
-pub const CMULT_BYTES: usize = N_MASK * N_MULT_BYTES;
 pub const VOLE_CHECK_PROOF_BYTES: usize = 64;
 pub const VOLE_CHECK_CHALLENGE_BYTES: usize = 8 * 16 + 8;
-pub const QS_PROOF_BYTES: usize = (QS_DEGREE - 1) * 16;
 pub const QS_CHALLENGE_BYTES: usize = 3 * 16 + 8;
 pub const COMMIT_CHECK_BYTES: usize = 32;
 
@@ -109,10 +107,11 @@ const _: () = {
     assert!(em128s::TAU == Em128s::TAU && em128s::DELTA_BITS == Em128s::DELTA_BITS && em128s::N_MULT == N_MULT);
 };
 
-/// The layout of a proof for a parameter set and witness length.
+/// The layout of a proof for a parameter set, witness length, and QuickSilver degree.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub witness_bytes: usize,
+    pub qs_degree: usize,
     pub witness_rows: usize,
     /// Rows corrected across trees (witness bits, plus 128 separate CRT label rows when
     /// `reuse_crt_witness` is `false`).
@@ -138,8 +137,21 @@ pub struct Layout {
     pub proof_bytes: usize,
 }
 
+/// Number of CRT VOLE masks: `qs_degree - 1` for QuickSilver plus 4 for the VOLE check.
+const fn crt_num_masks(qs_degree: usize) -> usize {
+    qs_degree - 1 + VOLE_CHECK_MASKS
+}
+
 impl Layout {
-    pub const fn new<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool) -> Layout {
+    /// Number of CRT VOLE masks: `qs_degree - 1` for QuickSilver plus 4 for the VOLE check.
+    pub const fn n_mask(&self) -> usize {
+        crt_num_masks(self.qs_degree)
+    }
+
+    pub const fn new<P: ParamSet>(witness_bytes: usize, reuse_crt_witness: bool, qs_degree: usize) -> Layout {
+        assert!(2 <= qs_degree && qs_degree <= MAX_QS_DEGREE, "unsupported QuickSilver degree");
+        let n_mask = crt_num_masks(qs_degree);
+        assert!((128 - P::DELTA_BITS) * n_mask <= 128);
         if reuse_crt_witness {
             assert!(
                 witness_bytes >= 16,
@@ -151,23 +163,24 @@ impl Layout {
         let label_row_offset = if reuse_crt_witness { 0 } else { witness_rows };
         let corr_bytes = witness_bytes + label_bytes;
         let corr_rows = corr_bytes * 8;
-        let vole_rows = corr_rows + N_MASK * P::MAX_USED_K;
+        let vole_rows = corr_rows + n_mask * P::MAX_USED_K;
         let rows_padded = vole_rows.div_ceil(256) * 256;
         let col_blocks = rows_padded / 128;
         let extra_bytes = vole_rows.div_ceil(8) - corr_bytes;
 
         let off_corrections = 0;
         let off_cmult = off_corrections + corr_bytes * (P::TAU - 1);
-        let off_vole_check = off_cmult + CMULT_BYTES;
+        let off_vole_check = off_cmult + n_mask * N_MULT_BYTES;
         let off_correction = off_vole_check + VOLE_CHECK_PROOF_BYTES;
         let off_qs_proof = off_correction + witness_bytes;
-        let off_open = off_qs_proof + QS_PROOF_BYTES;
+        let off_open = off_qs_proof + (qs_degree - 1) * 16;
         let off_delta = off_open + P::OPEN_BYTES;
         let off_iv_pre = off_delta + 16;
         let off_ctr = off_iv_pre + 16;
         let proof_bytes = off_ctr + 4;
         Layout {
             witness_bytes,
+            qs_degree,
             witness_rows,
             corr_rows,
             corr_bytes,
@@ -210,31 +223,31 @@ mod tests {
     #[test]
     #[should_panic(expected = "REUSE_CRT_WITNESS requires at least 16 witness bytes")]
     fn reuse_requires_16_bytes() {
-        let _ = Layout::new::<Em128f>(15, true);
+        let _ = Layout::new::<Em128f>(15, true, MAX_QS_DEGREE);
     }
 
     #[test]
     fn separate_label_rows_layout() {
         for wit in [1, 8, 16, 19, 343, 847] {
-            let sep_f = Layout::new::<Em128f>(wit, false);
+            let sep_f = Layout::new::<Em128f>(wit, false, MAX_QS_DEGREE);
             assert_eq!(sep_f.witness_rows, wit * 8);
             assert_eq!(sep_f.corr_bytes, wit + 16);
             assert_eq!(sep_f.corr_rows, (wit + 16) * 8);
             assert_eq!(sep_f.label_row_offset, wit * 8);
             assert_eq!(sep_f.off_qs_proof - sep_f.off_correction, wit);
-            let sep_s = Layout::new::<Em128s>(wit, false);
+            let sep_s = Layout::new::<Em128s>(wit, false, MAX_QS_DEGREE);
             assert_eq!(sep_s.witness_rows, wit * 8);
             assert_eq!(sep_s.corr_bytes, wit + 16);
             assert_eq!(sep_s.corr_rows, (wit + 16) * 8);
             assert_eq!(sep_s.label_row_offset, wit * 8);
             assert_eq!(sep_s.off_qs_proof - sep_s.off_correction, wit);
             if wit >= 16 {
-                let reuse_f = Layout::new::<Em128f>(wit, true);
+                let reuse_f = Layout::new::<Em128f>(wit, true, MAX_QS_DEGREE);
                 assert_eq!(reuse_f.label_row_offset, 0);
                 assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, (Em128f::TAU - 1) * 16);
                 assert_eq!(sep_f.proof_bytes - reuse_f.proof_bytes, 256);
 
-                let reuse_s = Layout::new::<Em128s>(wit, true);
+                let reuse_s = Layout::new::<Em128s>(wit, true, MAX_QS_DEGREE);
                 assert_eq!(reuse_s.label_row_offset, 0);
                 assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, (Em128s::TAU - 1) * 16);
                 assert_eq!(sep_s.proof_bytes - reuse_s.proof_bytes, 160);

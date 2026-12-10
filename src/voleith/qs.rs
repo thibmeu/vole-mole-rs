@@ -23,7 +23,7 @@
 
 use crate::voleith::block::Block;
 use crate::voleith::gf128::{EMBED_BASIS, HashKey, Wide, mul};
-use crate::voleith::params::QS_DEGREE;
+use crate::voleith::params::MAX_QS_DEGREE;
 
 pub trait Qs {
     type Bit<const D: usize>: Copy;
@@ -179,26 +179,29 @@ pub struct Prover<'a> {
     witness: &'a [u8],
     macs: &'a [Block],
     hc: [Block; 2],
-    h: Hashers<QS_DEGREE>,
+    degree: usize,
+    h: Hashers<MAX_QS_DEGREE>,
 }
 
 impl<'a> Prover<'a> {
-    pub fn new(witness: &'a [u8], macs: &'a [Block], chal: &[u8]) -> Self {
+    /// `degree` is the maximum degree of the constraints, between 2 and [`MAX_QS_DEGREE`].
+    pub fn new(witness: &'a [u8], macs: &'a [Block], chal: &[u8], degree: usize) -> Self {
+        assert!((2..=MAX_QS_DEGREE).contains(&degree));
         let (hc0, hc1, k, k64) = parse_challenge(chal);
-        Prover { witness, macs, hc: [hc0, hc1], h: Hashers::new(k, k64) }
+        Prover { witness, macs, hc: [hc0, hc1], degree, h: Hashers::new(k, k64) }
     }
 
-    /// Returns the check value and writes the proof (QS_DEGREE - 1 blocks).
+    /// Returns the check value and writes the proof (`degree - 1` blocks).
     pub fn prove(self, u_mask: &[Block], v_mask: &[Block], proof: &mut [u8]) -> [u8; 16] {
-        let mut masks = [Block::ZERO; QS_DEGREE];
-        for i in 0..QS_DEGREE - 1 {
+        let mut masks = [Block::ZERO; MAX_QS_DEGREE];
+        for i in 0..self.degree - 1 {
             masks[i] ^= v_mask[i];
             masks[i + 1] = u_mask[i];
         }
         let hc = self.hc;
         let (h, h64) = self.h.finalize();
         let mut check = [0u8; 16];
-        for i in 0..QS_DEGREE {
+        for i in 0..self.degree {
             let mut acc = Wide::from(masks[i]);
             acc.add_mul(hc[0], h[i]);
             acc.add_mul(hc[1], h64[i]);
@@ -346,9 +349,9 @@ impl Qs for Prover<'_> {
 
     #[inline(always)]
     fn add_constraint<const D: usize>(&mut self, x: &PVal<D>) {
-        const { assert!(D <= QS_DEGREE) };
+        assert!(D <= self.degree, "constraint degree exceeds the relation's QuickSilver degree");
         debug_assert!(x.top.is_zero(), "unsatisfied constraint");
-        let s = QS_DEGREE - D;
+        let s = self.degree - D;
         for i in 0..D {
             self.h.set(s + i, x.c[i]);
         }
@@ -361,29 +364,32 @@ impl Qs for Prover<'_> {
 pub struct Verifier<'a> {
     keys: &'a [Block],
     /// delta_pow[k] = Delta^k.
-    delta_pow: [Block; QS_DEGREE + 1],
+    delta_pow: [Block; MAX_QS_DEGREE + 1],
     hc: [Block; 2],
+    degree: usize,
     h: Hashers<1>,
 }
 
 impl<'a> Verifier<'a> {
-    /// `keys` are the corrected, lifted VOLE keys of the witness rows.
-    pub fn new(keys: &'a [Block], delta: Block, chal: &[u8]) -> Self {
+    /// `keys` are the corrected, lifted VOLE keys of the witness rows. `degree` is the maximum
+    /// degree of the constraints, between 2 and [`MAX_QS_DEGREE`].
+    pub fn new(keys: &'a [Block], delta: Block, chal: &[u8], degree: usize) -> Self {
+        assert!((2..=MAX_QS_DEGREE).contains(&degree));
         let (hc0, hc1, k, k64) = parse_challenge(chal);
-        let mut delta_pow = [ONE; QS_DEGREE + 1];
-        for i in 1..=QS_DEGREE {
+        let mut delta_pow = [ONE; MAX_QS_DEGREE + 1];
+        for i in 1..=MAX_QS_DEGREE {
             delta_pow[i] = mul(delta_pow[i - 1], delta);
         }
-        Verifier { keys, delta_pow, hc: [hc0, hc1], h: Hashers::new(k, k64) }
+        Verifier { keys, delta_pow, hc: [hc0, hc1], degree, h: Hashers::new(k, k64) }
     }
 
     pub fn verify(self, q_mask: &[Block], proof: &[u8]) -> [u8; 16] {
         let dp = self.delta_pow;
         let mut mask = Wide::from(q_mask[0]);
-        for i in 1..QS_DEGREE - 1 {
+        for i in 1..self.degree - 1 {
             mask.add_mul(Block::load(&proof[16 * (i - 1)..]) ^ q_mask[i], dp[i]);
         }
-        mask.add_mul(Block::load(&proof[16 * (QS_DEGREE - 2)..]), dp[QS_DEGREE - 1]);
+        mask.add_mul(Block::load(&proof[16 * (self.degree - 2)..]), dp[self.degree - 1]);
         let hc = self.hc;
         let (h, h64) = self.h.finalize();
         mask.add_mul(hc[0], h[0]);
@@ -403,7 +409,7 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn bit_const<const D: usize>(&self, b: bool) -> Block {
-        const { assert!(D <= QS_DEGREE) };
+        const { assert!(D <= MAX_QS_DEGREE) };
         self.delta_pow[D] & Block::mask(b as u64)
     }
 
@@ -414,13 +420,13 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn bit_add_one<const D: usize>(&self, a: &Block) -> Block {
-        const { assert!(D <= QS_DEGREE) };
+        const { assert!(D <= MAX_QS_DEGREE) };
         *a ^ self.delta_pow[D]
     }
 
     #[inline(always)]
     fn bit_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
-        const { assert!(E >= D && E - D <= QS_DEGREE) };
+        const { assert!(E >= D && E - D <= MAX_QS_DEGREE) };
         if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
     }
 
@@ -443,7 +449,7 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn val_const<const D: usize>(&self, c: Block) -> Block {
-        const { assert!(D <= QS_DEGREE) };
+        const { assert!(D <= MAX_QS_DEGREE) };
         if D == 0 { c } else { mul(c, self.delta_pow[D]) }
     }
 
@@ -454,7 +460,7 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn val_lift<const D: usize, const E: usize>(&self, a: &Block) -> Block {
-        const { assert!(E >= D && E - D <= QS_DEGREE) };
+        const { assert!(E >= D && E - D <= MAX_QS_DEGREE) };
         if E == D { *a } else { mul(*a, self.delta_pow[E - D]) }
     }
 
@@ -480,8 +486,8 @@ impl Qs for Verifier<'_> {
 
     #[inline(always)]
     fn add_constraint<const D: usize>(&mut self, x: &Block) {
-        const { assert!(D <= QS_DEGREE) };
-        let y = if D == QS_DEGREE { *x } else { mul(*x, self.delta_pow[QS_DEGREE - D]) };
+        assert!(D <= self.degree, "constraint degree exceeds the relation's QuickSilver degree");
+        let y = if D == self.degree { *x } else { mul(*x, self.delta_pow[self.degree - D]) };
         self.h.set(0, y);
         self.h.next();
     }
