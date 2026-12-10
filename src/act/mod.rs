@@ -62,11 +62,12 @@
 //! let (nf, d) = act::parse_unverified_spend_request(&request).expect("valid request length");
 //! assert_eq!(d, 30);
 //! assert!(!spent.contains(&nf));
-//! let result = act::spend_response(&sk, &request, &ctx_iss, 5).expect("valid request");
-//! assert_eq!(result.d, 30);
-//! assert!(spent.insert(result.nf));
+//! let pending_refund = act::verify_spend(&sk, &request, &ctx_iss).expect("valid request");
+//! assert_eq!(pending_refund.spent(), 30);
+//! assert!(spent.insert(*pending_refund.nf()));
+//! let response = pending_refund.issue_refund(&sk, 5).unwrap();
 //! // Client: Finalize the spend and keep the change token.
-//! let token = pending.finalize_spend(pk, &result.response).unwrap();
+//! let token = pending.finalize_spend(pk, &response).unwrap();
 //! assert_eq!(token.balance(), Some(75));
 //!
 //! // A replayed request has the same nullifier, so the Issuer rejects it before verifying.
@@ -79,7 +80,7 @@ mod spend;
 
 pub use issue::{ISSUE_PROOF_BYTES, ISSUE_REQUEST_BYTES, issue_request, issue_response};
 pub use spend::{
-    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, spend_response,
+    SPEND_PROOF_BYTES, SPEND_REQUEST_BYTES, SPEND_RESPONSE_BYTES, parse_unverified_spend_request, verify_spend,
 };
 
 use crate::circuit::keccak800::{
@@ -272,15 +273,28 @@ impl core::fmt::Debug for PendingSpend {
     }
 }
 
-/// The result of [`spend_response`] for a valid spend request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SpendResponseResult {
-    /// The response to send to the Client.
-    pub response: SpendResponse,
+/// Issuer state for a spend request whose proof [`verify_spend`] has verified, awaiting
+/// [`PendingRefund::issue_refund`].
+///
+/// This type intentionally does not implement `Clone` to discourage issuing more than one refund
+/// for the same spend.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRefund {
+    nf: Nullifier,
+    d: Credits,
+    c_next: Commitment,
+}
+
+impl PendingRefund {
     /// The nullifier of the spent token.
-    pub nf: Nullifier,
+    pub fn nf(&self) -> &Nullifier {
+        &self.nf
+    }
+
     /// The number of credits spent.
-    pub d: Credits,
+    pub fn spent(&self) -> Credits {
+        self.d
+    }
 }
 
 impl Token {

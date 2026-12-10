@@ -268,10 +268,10 @@ impl Token {
 ///
 /// This lets an Issuer check that `d` matches the expected price (including rejecting `d == 0`,
 /// which otherwise satisfies the spend circuit) and do a read-only lookup in its spent-nullifier
-/// store before paying for VOLEitH verification and UOV signing in [`spend_response`].
+/// store before paying for VOLEitH verification in [`verify_spend`].
 ///
 /// **Warning:** This function does not verify the spend proof. Reading the spent-nullifier store
-/// before verification is OK, but wait to write/record the nullifier until [`spend_response`]
+/// before verification is OK, but wait to write/record the nullifier until [`verify_spend`]
 /// succeeds. Writing before verification lets unauthenticated requests DoS the double-spend store
 /// or poison valid nullifiers.
 ///
@@ -285,12 +285,13 @@ pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Cred
     Ok((nf, d))
 }
 
-/// Respond to a spend request with the Issuer's secret key: verify the spend proof for the
-/// corresponding public key and the issuance context, and sign the updated state with the given
-/// refund. Returns the response, the nullifier of the spent token, and the number of credits spent.
+/// Verify a spend request with the Issuer's secret key: check the spend proof for the
+/// corresponding public key and the issuance context. On success, returns the [`PendingRefund`]
+/// holding the nullifier of the spent token, the number of credits spent, and the state needed to
+/// respond with [`PendingRefund::issue_refund`].
 ///
 /// Returns [`Error::InvalidRequest`] if the request has the wrong length or its proof doesn't
-/// verify, and [`Error::SigningFailed`] if signature derivation fails.
+/// verify.
 ///
 /// Note that `d == 0` satisfies the spend circuit; callers must enforce `d > 0` or
 /// `d == expected_price` as required by the application. Call [`parse_unverified_spend_request`]
@@ -299,24 +300,33 @@ pub fn parse_unverified_spend_request(request: &[u8]) -> Result<(Nullifier, Cred
 /// It's the caller's responsibility to check that the number of credits spent is what it expects,
 /// to record the nullifier of every token spent under this key and issuance context, and to reject
 /// a request whose nullifier it has already recorded. Records must be kept for as long as tokens
-/// for this key and issuance context are accepted.
-pub fn spend_response(
-    sk: &SecretKey,
-    request: &[u8],
-    ctx_iss: &Context,
-    refund: Credits,
-) -> Result<SpendResponseResult, Error> {
+/// for this key and issuance context are accepted. The nullifier may be recorded once this
+/// function succeeds, before calling [`PendingRefund::issue_refund`].
+pub fn verify_spend(sk: &SecretKey, request: &[u8], ctx_iss: &Context) -> Result<PendingRefund, Error> {
     let (nf, d) = parse_unverified_spend_request(request)?;
     let c_next: Commitment = request[REQ_OFF_C_NEXT..REQ_OFF_PROOF].try_into().unwrap();
     let rel = SpendRelation { pk: sk.public_key().uov(), nf, d, c_next, ctx_iss: *ctx_iss };
     if !voleith::verify(&rel, &request[REQ_OFF_PROOF..]) {
         return Err(Error::InvalidRequest);
     }
-    let s = sk.derive_preimage(&tag(&c_next, refund)).map_err(|_| Error::SigningFailed)?;
-    let mut response = [0u8; SPEND_RESPONSE_BYTES];
-    response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
-    response[CREDIT_BYTES..].copy_from_slice(&s);
-    Ok(SpendResponseResult { response, nf, d })
+    Ok(PendingRefund { nf, d, c_next })
+}
+
+impl PendingRefund {
+    /// Respond to the verified spend request with the Issuer's secret key: sign the updated state
+    /// with the given refund. Returns the response to send to the Client.
+    ///
+    /// `sk` must be the key that [`verify_spend`] verified the spend with; otherwise the Client
+    /// rejects the response.
+    ///
+    /// Returns [`Error::SigningFailed`] if signature derivation fails.
+    pub fn issue_refund(self, sk: &SecretKey, refund: Credits) -> Result<SpendResponse, Error> {
+        let s = sk.derive_preimage(&tag(&self.c_next, refund)).map_err(|_| Error::SigningFailed)?;
+        let mut response = [0u8; SPEND_RESPONSE_BYTES];
+        response[..CREDIT_BYTES].copy_from_slice(&refund.to_le_bytes());
+        response[CREDIT_BYTES..].copy_from_slice(&s);
+        Ok(response)
+    }
 }
 
 impl PendingSpend {
