@@ -61,13 +61,14 @@ impl Shake256 {
         });
     }
 
-    pub(super) fn finalize(self, out: &mut [u8]) {
-        let Self { mut st, pos, keccak } = self;
+    pub(super) fn finalize(mut self, out: &mut [u8]) {
+        let Self { st, pos, keccak } = &mut self;
+        let pos = *pos;
         st[pos / 8] ^= 0x1f << (8 * (pos % 8));
         st[(SHAKE256_RATE - 1) / 8] ^= 0x80 << (8 * ((SHAKE256_RATE - 1) % 8));
         keccak.with_f1600(|f| {
             for chunk in out.chunks_mut(SHAKE256_RATE) {
-                f(&mut st);
+                f(st);
                 for (i, b) in chunk.iter_mut().enumerate() {
                     *b = (st[i / 8] >> (8 * (i % 8))) as u8;
                 }
@@ -76,7 +77,13 @@ impl Shake256 {
     }
 }
 
-pub(super) fn shake256(parts: &[&[u8]], out: &mut [u8]) {
+impl Drop for Shake256 {
+    fn drop(&mut self) {
+        self.st.zeroize();
+    }
+}
+
+pub(crate) fn shake256(parts: &[&[u8]], out: &mut [u8]) {
     let mut h = Shake256::new();
     for p in parts {
         h.absorb(p);

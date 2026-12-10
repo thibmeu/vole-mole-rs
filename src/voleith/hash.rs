@@ -15,6 +15,7 @@
 //! SHAKE128/256 sponges over Keccak-f[1600], including a 4-way parallel version.
 
 use keccak::{Backend, BackendClosure, Keccak};
+use zeroize::Zeroize;
 
 pub type State = [u64; 25];
 
@@ -103,6 +104,12 @@ pub struct Shake<const RATE: usize> {
     st: State,
     pos: usize,
     squeezing: bool,
+}
+
+impl<const RATE: usize> Drop for Shake<RATE> {
+    fn drop(&mut self) {
+        self.st.zeroize();
+    }
 }
 
 pub type Shake128 = Shake<168>;

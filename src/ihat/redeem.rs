@@ -191,7 +191,9 @@ impl Endorsement {
     ) -> Result<Vec<u8>, Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.redeem_request_with_seed(config, challenge_digest, show_index, &seed)
+        let res = self.redeem_request_with_seed(config, challenge_digest, show_index, &seed);
+        seed.zeroize();
+        res
     }
 
     pub(super) fn redeem_request_with_seed(
@@ -206,7 +208,7 @@ impl Endorsement {
         }
         let i = config.anchors.find_issuer(&commit(&self.nf_key, &config.ctx_iss, &self.r), &self.s)?;
         let nf = derive(&self.nf_key, &config.ctx_red, show_index);
-        let w = encode_redeem_witness(
+        let mut w = encode_redeem_witness(
             &self.nf_key,
             &config.ctx_iss,
             &config.ctx_red,
@@ -225,7 +227,10 @@ impl Endorsement {
             challenge_digest: *challenge_digest,
             max_shows: config.max_shows,
         });
-        let proof = voleith::prove(&rel, &w, &expand_redeem_seed(&REDEEM_SEED_DST, seed));
+        let mut rho = expand_redeem_seed(&REDEEM_SEED_DST, seed);
+        let proof = voleith::prove(&rel, &w, &rho);
+        w.zeroize();
+        rho.zeroize();
         let mut req = Vec::with_capacity(redeem_request_bytes(config.anchors.len()));
         req.extend_from_slice(&nf);
         req.extend_from_slice(&proof);

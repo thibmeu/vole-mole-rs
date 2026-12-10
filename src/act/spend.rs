@@ -172,6 +172,19 @@ pub(super) struct SpendState {
     pub(super) r_next: Opening,
 }
 
+impl Drop for SpendState {
+    fn drop(&mut self) {
+        self.nf.zeroize();
+        self.t.zeroize();
+        self.r.zeroize();
+        self.x.zeroize();
+        self.s.zeroize();
+        self.nf_next.zeroize();
+        self.t_next.zeroize();
+        self.r_next.zeroize();
+    }
+}
+
 pub(super) fn encode_spend_witness(st: &SpendState, d: Credits, ctx_cred: &Context) -> Vec<u8> {
     let mut w = vec![0u8; SPEND_WITNESS_BYTES];
     let mut put = |off: usize, b: &[u8]| w[off..off + b.len()].copy_from_slice(b);
@@ -236,7 +249,9 @@ impl Credential {
     ) -> Result<(PendingSpend, Vec<u8>), Error> {
         let mut seed = [0u8; SEED_BYTES];
         rng.fill_bytes(&mut seed);
-        self.spend_request_with_seed(vk, d, ctx_cred, challenge_digest, &seed)
+        let res = self.spend_request_with_seed(vk, d, ctx_cred, challenge_digest, &seed);
+        seed.zeroize();
+        res
     }
 
     pub(super) fn spend_request_with_seed(
@@ -258,10 +273,11 @@ impl Credential {
             return Err(if bool::from(carry) { Error::ChangeOverflow } else { Error::InsufficientBalance });
         }
 
-        let (nf_next, r_next, rho) = expand_seed(&SPEND_SEED_DST, seed);
+        let (nf_next, r_next, mut rho) = expand_seed(&SPEND_SEED_DST, seed);
         let c_next = commit(&nf_next, ctx_cred, t_next, &r_next);
         let st = SpendState { nf: self.nf, t: self.t, r: self.r, x: self.x, s: self.s, nf_next, t_next, r_next };
-        let w = encode_spend_witness(&st, d, ctx_cred);
+        let mut w = encode_spend_witness(&st, d, ctx_cred);
+        drop(st);
         let rel = SpendRelation {
             vk: vk.uov(),
             nf: self.nf,
@@ -271,6 +287,8 @@ impl Credential {
             challenge_digest: *challenge_digest,
         };
         let proof = voleith::prove(&rel, &w, &rho);
+        w.zeroize();
+        rho.zeroize();
 
         let mut req = Vec::with_capacity(SPEND_REQUEST_BYTES);
         req.extend_from_slice(&self.nf);

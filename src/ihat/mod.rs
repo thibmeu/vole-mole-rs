@@ -109,6 +109,7 @@ use crate::voleith::{self, Dst, PROVE_SEED_BYTES, ProveSeed, Relation, make_dst}
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// The VOLEitH parameter set of the proofs. Changing it changes the proof sizes and the wire
 /// format, and so requires a new [`VERSION`].
@@ -436,6 +437,14 @@ impl<'a> RedeemConfig<'a> {
     }
 }
 
+/// Derive a redemption context from an origin identifier using
+/// `SHAKE256("mole-ctx-red" || origin)[..16]`.
+pub fn redemption_context(origin: &[u8]) -> Context {
+    let mut out = [0u8; CTX_BYTES];
+    crate::uov::shake256(&[b"mole-ctx-red", origin], &mut out);
+    out
+}
+
 /// Client state while awaiting the Anchor's issue response.
 ///
 /// This type intentionally does not implement `Clone` to discourage finalizing the same pending
@@ -445,6 +454,15 @@ pub struct PendingEndorsement {
     r: Opening,
     t: Commitment,
 }
+
+impl Drop for PendingEndorsement {
+    fn drop(&mut self) {
+        self.nf_key.zeroize();
+        self.r.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PendingEndorsement {}
 
 impl core::fmt::Debug for PendingEndorsement {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -494,6 +512,16 @@ pub struct Endorsement {
     s: Preimage,
 }
 
+impl Drop for Endorsement {
+    fn drop(&mut self) {
+        self.nf_key.zeroize();
+        self.r.zeroize();
+        self.s.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Endorsement {}
+
 impl core::fmt::Debug for Endorsement {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Endorsement").finish_non_exhaustive()
@@ -529,6 +557,14 @@ impl Endorsement {
         let s = read_array(&mut bytes);
         debug_assert!(bytes.is_empty());
         Ok(Self { nf_key, r, s })
+    }
+
+    /// Verify that this endorsement carries a valid UOV signature from `vk` for `ctx_iss`.
+    ///
+    /// Useful when loading a serialized endorsement from local storage to verify its validity
+    /// against `(vk, ctx_iss)`.
+    pub fn verify(&self, vk: &VerifyKey, ctx_iss: &Context) -> bool {
+        bool::from(vk.uov().eval(&self.s).ct_eq(&commit(&self.nf_key, ctx_iss, &self.r)))
     }
 }
 

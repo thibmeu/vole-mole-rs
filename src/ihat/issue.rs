@@ -70,7 +70,9 @@ const _: () = assert!(ISSUE_PROOF_BYTES == 6864);
 pub fn issue_request(ctx_iss: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingEndorsement, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(ctx_iss, &seed)
+    let out = issue_request_with_seed(ctx_iss, &seed);
+    seed.zeroize();
+    out
 }
 
 pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (PendingEndorsement, Vec<u8>) {
@@ -83,8 +85,10 @@ pub(super) fn issue_request_with_seed(ctx_iss: &Context, seed: &Seed) -> (Pendin
     x.squeeze(&mut rho);
 
     let t = commit(&nf_key, ctx_iss, &r);
-    let w = encode_issue_witness(&nf_key, ctx_iss, &r);
+    let mut w = encode_issue_witness(&nf_key, ctx_iss, &r);
     let proof = voleith::prove(&IssueRelation { t, ctx_iss: *ctx_iss }, &w, &rho);
+    w.zeroize();
+    rho.zeroize();
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&t);
     req.extend_from_slice(&proof);

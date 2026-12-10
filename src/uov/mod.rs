@@ -34,7 +34,9 @@ use backend::*;
 use keygen::*;
 use map::*;
 use preimage::*;
+pub(crate) use symmetric::shake256;
 use symmetric::*;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Number of variables (preimage length).
 pub const N: usize = 119;
@@ -83,6 +85,16 @@ pub struct SecretKey {
     /// S = (P1 + P1^T) O + P2, in the layout of P2.
     s: Box<[u8]>,
 }
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        self.sk_seed.zeroize();
+        self.o[..].zeroize();
+        self.s[..].zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for SecretKey {}
 
 /// Expand the key pair from the compact secret key (pqov's `generate_keypair_pkc`).
 pub fn key_pair(bytes: &[u8; SECRET_KEY_BYTES]) -> (SecretKey, PublicKey) {

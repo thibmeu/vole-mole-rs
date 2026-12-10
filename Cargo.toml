@@ -12,6 +12,7 @@ hybrid-array = "0.4"
 keccak = { version = "0.2.2", features = ["parallel"] }
 rand_core = "0.10.1"
 subtle = { version = "2.6", default-features = false, features = ["core_hint_black_box"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }

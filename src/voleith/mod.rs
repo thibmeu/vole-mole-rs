@@ -51,6 +51,7 @@ pub mod qs;
 pub mod vole;
 
 use core::marker::PhantomData;
+use zeroize::{Zeroize, Zeroizing};
 
 use block::Block;
 use hash::{Shake128, Shake128X4};
@@ -209,7 +210,7 @@ pub struct PendingProof<R> {
     h2: Shake128,
     delayed_instance: bool,
     /// The witness prefix, then the suffix after [`prove_commit`].
-    witness: Vec<u8>,
+    witness: Zeroizing<Vec<u8>>,
     _relation: PhantomData<R>,
 }
 
@@ -246,7 +247,7 @@ pub fn vole_gen<R: Relation>(
     let mut proof = vec![0u8; p.proof_bytes];
 
     let mu = hash_mu(inst);
-    let seed_iv_pre: [u8; 32] = {
+    let mut seed_iv_pre: [u8; 32] = {
         let mut h = Shake128::new();
         h.update(witness_prefix).update(&mu).update(rho).update_byte(3);
         h.finalize()
@@ -255,6 +256,7 @@ pub fn vole_gen<R: Relation>(
     let iv_pre = &seed_iv_pre[16..];
     proof[p.off_iv_pre..p.off_iv_pre + 16].copy_from_slice(iv_pre);
     let iv = hash_iv(iv_pre, &mu);
+    seed_iv_pre.zeroize();
 
     let (pv, check) = vole::commit::<R::Params>(&p, seed, iv, &mut proof);
     let chal1 = hash_chal1(&p, &mu, &check, &proof, chal1_binder);
@@ -276,7 +278,7 @@ pub fn vole_gen<R: Relation>(
         *c = a ^ b;
     }
 
-    let mut witness = Vec::with_capacity(p.witness_bytes);
+    let mut witness = Zeroizing::new(Vec::with_capacity(p.witness_bytes));
     witness.extend_from_slice(witness_prefix);
     PendingProof { layout: p, proof, pv, chal1, h2, delayed_instance: inst.is_none(), witness, _relation: PhantomData }
 }

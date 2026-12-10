@@ -72,14 +72,18 @@ const _: () = assert!(ISSUE_PROOF_BYTES == 7000);
 pub fn issue_request(ctx_cred: &Context, rng: &mut (impl CryptoRng + ?Sized)) -> (PendingCredential, Vec<u8>) {
     let mut seed = [0u8; SEED_BYTES];
     rng.fill_bytes(&mut seed);
-    issue_request_with_seed(ctx_cred, &seed)
+    let out = issue_request_with_seed(ctx_cred, &seed);
+    seed.zeroize();
+    out
 }
 
 pub(super) fn issue_request_with_seed(ctx_cred: &Context, seed: &Seed) -> (PendingCredential, Vec<u8>) {
-    let (nf, r, rho) = expand_seed(&ISSUE_SEED_DST, seed);
+    let (nf, r, mut rho) = expand_seed(&ISSUE_SEED_DST, seed);
     let c = commit(&nf, ctx_cred, 0, &r);
-    let w = encode_issue_witness(&nf, ctx_cred, &r);
+    let mut w = encode_issue_witness(&nf, ctx_cred, &r);
     let proof = voleith::prove(&IssueRelation { c, ctx_cred: *ctx_cred }, &w, &rho);
+    w.zeroize();
+    rho.zeroize();
     let mut req = Vec::with_capacity(ISSUE_REQUEST_BYTES);
     req.extend_from_slice(&c);
     req.extend_from_slice(&proof);

@@ -52,7 +52,9 @@ macro_rules! define_keypair {
             pub fn generate(rng: &mut (impl rand_core::CryptoRng + ?Sized)) -> Self {
                 let mut bytes = [0u8; ISSUE_KEY_BYTES];
                 rand_core::Rng::fill_bytes(rng, &mut bytes);
-                Self::new(&bytes)
+                let sk = Self::new(&bytes);
+                zeroize::Zeroize::zeroize(&mut bytes);
+                sk
             }
 
             /// The corresponding verification key.

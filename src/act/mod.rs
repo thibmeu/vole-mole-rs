@@ -100,6 +100,7 @@ use crate::voleith::qs::Qs;
 use crate::voleith::{self, Dst, PROVE_SEED_BYTES, ProveSeed, Relation, make_dst};
 use crate::{read_array, write_slice};
 use rand_core::CryptoRng;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// The VOLEitH parameter set of the proofs. Changing it changes the proof sizes and the wire
 /// format, and so requires a new [`VERSION`].
@@ -237,6 +238,18 @@ pub struct Credential {
     s: Preimage,
 }
 
+impl Drop for Credential {
+    fn drop(&mut self) {
+        self.nf.zeroize();
+        self.t.zeroize();
+        self.r.zeroize();
+        self.x.zeroize();
+        self.s.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Credential {}
+
 impl core::fmt::Debug for Credential {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Credential").finish_non_exhaustive()
@@ -252,6 +265,15 @@ pub struct PendingCredential {
     r: Opening,
     c: Commitment,
 }
+
+impl Drop for PendingCredential {
+    fn drop(&mut self) {
+        self.nf.zeroize();
+        self.r.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PendingCredential {}
 
 impl core::fmt::Debug for PendingCredential {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -269,6 +291,16 @@ pub struct PendingSpend {
     r: Opening,
     c: Commitment,
 }
+
+impl Drop for PendingSpend {
+    fn drop(&mut self) {
+        self.nf.zeroize();
+        self.t.zeroize();
+        self.r.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for PendingSpend {}
 
 impl core::fmt::Debug for PendingSpend {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

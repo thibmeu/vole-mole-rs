@@ -833,3 +833,43 @@ fn keypair_generate_debug_eq_and_hash() {
     assert!(!set.insert(&vk_reexpanded));
     assert!(set.insert(&bad_vk));
 }
+
+#[test]
+fn endorsement_verify() {
+    let ctx_iss: Context = [0x11; CTX_BYTES];
+    let wrong_ctx: Context = [0x99; CTX_BYTES];
+    let sk = IssueKey::new(&[0x44; ISSUE_KEY_BYTES]);
+    let other_sk = IssueKey::new(&[0x45; ISSUE_KEY_BYTES]);
+    let vk = sk.verify_key();
+    let other_vk = other_sk.verify_key();
+
+    let (pending, req) = issue::issue_request_with_seed(&ctx_iss, &[0x55; SEED_BYTES]);
+    let resp = issue_response(&sk, &req, &ctx_iss).unwrap();
+    let endorsement = pending.finalize_issue(vk, &resp).unwrap();
+
+    assert!(endorsement.verify(vk, &ctx_iss));
+    assert!(!endorsement.verify(other_vk, &ctx_iss));
+    assert!(!endorsement.verify(vk, &wrong_ctx));
+
+    let endorsement_bytes = endorsement.to_bytes();
+    for off in [0, NF_KEY_BYTES, NF_KEY_BYTES + R_BYTES] {
+        let mut tampered = endorsement_bytes;
+        tampered[off] ^= 1;
+        let bad = Endorsement::from_bytes(&tampered).unwrap();
+        assert!(!bad.verify(vk, &ctx_iss), "tampered byte at offset {off} must fail verify");
+    }
+}
+
+#[test]
+fn redemption_context_derivation() {
+    let a1 = redemption_context(b"https://a.example");
+    let a2 = redemption_context(b"https://a.example");
+    let b = redemption_context(b"https://b.example");
+    let empty = redemption_context(b"");
+
+    assert_eq!(a1.len(), CTX_BYTES);
+    assert_eq!(a1, a2);
+    assert_ne!(a1, b);
+    assert_ne!(a1, empty);
+    assert_ne!(b, empty);
+}
